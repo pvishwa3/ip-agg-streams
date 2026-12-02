@@ -3,7 +3,6 @@ package io.glueops.ipagg.emit;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.IOException;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -15,18 +14,15 @@ import com.google.protobuf.CodedInputStream;
 
 import io.glueops.ipagg.remotewrite.RemoteWriteEncoder;
 import io.glueops.ipagg.remotewrite.Series;
-import io.glueops.ipagg.views.DayView;
-import io.glueops.ipagg.views.DayView.IpCount;
+import io.glueops.ipagg.views.WindowView;
+import io.glueops.ipagg.views.WindowView.IpCount;
 
 class ViewSeriesTest {
 
-    private static final long DAY1 = Instant.parse("2026-11-27T00:00:00Z").toEpochMilli();
-    private static final long DAY2 = DAY1 + 86_400_000L;
+    private final ViewSeries viewSeries = new ViewSeries(Map.of("job", "ip-agg-streams", "instance", "pod-0"), "24h");
 
-    private final ViewSeries viewSeries = new ViewSeries(Map.of("job", "ip-agg-streams", "instance", "pod-0"));
-
-    private static DayView day(long start, boolean complete, IpCount... top) {
-        return new DayView(start, 100, 7, List.of(top), complete);
+    private static WindowView view(IpCount... top) {
+        return new WindowView(0, 1, 100, 7, List.of(top));
     }
 
     private static Map<String, String> labels(Series s) {
@@ -36,52 +32,40 @@ class ViewSeriesTest {
     }
 
     @Test
-    void topIpsBecomeIpAndCountSeriesForTheDay() {
-        List<Series> series = viewSeries.next(day(DAY1, false, new IpCount("11.0.0.1", 9)), 5_000);
+    void topIpsBecomeIpAndCountSeriesForTheWindow() {
+        List<Series> series = viewSeries.next(view(new IpCount("11.0.0.1", 9)), 5_000);
 
         assertThat(series).hasSize(3).allMatch(s -> s.timestampMs() == 5_000);
         assertThat(series).anySatisfy(s -> {
             assertThat(labels(s)).containsExactly(
-                    Map.entry("__name__", "ip_agg_day_top_ip_requests"), Map.entry("day", "2026-11-27"),
-                    Map.entry("instance", "pod-0"), Map.entry("ip", "11.0.0.1"), Map.entry("job", "ip-agg-streams"));
+                    Map.entry("__name__", "ip_agg_top_ip_requests"), Map.entry("instance", "pod-0"),
+                    Map.entry("ip", "11.0.0.1"), Map.entry("job", "ip-agg-streams"), Map.entry("window", "24h"));
             assertThat(s.value()).isEqualTo(9);
         });
         assertThat(series).anySatisfy(s -> {
-            assertThat(labels(s)).containsEntry("__name__", "ip_agg_day_unique_ips").containsEntry("day", "2026-11-27")
+            assertThat(labels(s)).containsEntry("__name__", "ip_agg_unique_ips").containsEntry("window", "24h")
                     .doesNotContainKey("ip");
             assertThat(s.value()).isEqualTo(7);
         });
-    }
-
-    @Test
-    void anIpThatLeavesTodaysTopListGetsAStaleMarker() {
-        viewSeries.next(day(DAY1, false, new IpCount("11.0.0.1", 9), new IpCount("11.0.0.2", 8)), 1_000);
-        List<Series> next = viewSeries.next(day(DAY1, false, new IpCount("11.0.0.1", 12), new IpCount("11.0.0.3", 10)),
-                61_000);
-
-        List<Series> stale = next.stream().filter(s -> Series.isStale(s.value())).toList();
-        assertThat(stale).singleElement().satisfies(s -> {
-            assertThat(labels(s)).containsEntry("ip", "11.0.0.2").containsEntry("day", "2026-11-27");
-            assertThat(s.timestampMs()).isEqualTo(61_000);
+        assertThat(series).anySatisfy(s -> {
+            assertThat(labels(s)).containsEntry("__name__", "ip_agg_requests").doesNotContainKey("ip");
+            assertThat(s.value()).isEqualTo(100);
         });
     }
 
     @Test
-    void daysAreTrackedSeparatelyAndTheFinalPushEndsADay() {
-        viewSeries.next(day(DAY1, false, new IpCount("11.0.0.1", 9), new IpCount("11.0.0.2", 8)), 1_000);
-        // after midnight: today's first push does not touch yesterday's series
-        List<Series> today = viewSeries.next(day(DAY2, false, new IpCount("11.0.0.7", 1)), 2_000);
-        assertThat(today).noneMatch(s -> Series.isStale(s.value()));
+    void anIpThatLeavesTheTopListGetsAStaleMarkerOnce() {
+        viewSeries.next(view(new IpCount("11.0.0.1", 9), new IpCount("11.0.0.2", 8)), 1_000);
+        List<Series> next = viewSeries.next(view(new IpCount("11.0.0.1", 12), new IpCount("11.0.0.3", 10)), 61_000);
 
-        // yesterday's final push: an IP that fell out of its top list is marked stale
-        List<Series> fin = viewSeries.next(day(DAY1, true, new IpCount("11.0.0.1", 10), new IpCount("11.0.0.4", 9)),
-                3_000);
-        assertThat(fin.stream().filter(s -> Series.isStale(s.value())).map(s -> labels(s).get("ip")))
-                .containsExactly("11.0.0.2");
+        List<Series> stale = next.stream().filter(s -> Series.isStale(s.value())).toList();
+        assertThat(stale).singleElement().satisfies(s -> {
+            assertThat(labels(s)).containsEntry("ip", "11.0.0.2").containsEntry("window", "24h");
+            assertThat(s.timestampMs()).isEqualTo(61_000);
+        });
 
-        // a repeated final push (after a restart) starts from nothing: no stale markers
-        List<Series> again = viewSeries.next(day(DAY1, true, new IpCount("11.0.0.1", 10)), 4_000);
-        assertThat(again).noneMatch(s -> Series.isStale(s.value()));
+        List<Series> after = viewSeries.next(view(new IpCount("11.0.0.1", 12), new IpCount("11.0.0.3", 10)), 121_000);
+        assertThat(after).noneMatch(s -> Series.isStale(s.value()));
     }
 
     @Test

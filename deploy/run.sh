@@ -26,8 +26,10 @@ export INPUT_TOPIC=${INPUT_TOPIC:-otlp-spans-ip}
 export INPUT_FORMAT=${INPUT_FORMAT:-otlp_proto}
 # Both Prometheus replicas, like the collector's prometheusremotewrite exporters.
 export REMOTE_WRITE_URLS=${REMOTE_WRITE_URLS:-http://prometheus-glueops-core-kps-prometheus-0.prometheus-operated.${MON_NS}.svc:9090/api/v1/write,http://prometheus-glueops-core-kps-prometheus-1.prometheus-operated.${MON_NS}.svc:9090/api/v1/write}
-export TOP_IPS=${TOP_IPS:-10}                  # IPs pushed per UTC day (ORDER BY count DESC LIMIT n)
-export PUSH_INTERVAL=${PUSH_INTERVAL:-60s}     # how often today's running top list is pushed
+export TOP_IPS=${TOP_IPS:-10}                  # IPs pushed (ORDER BY count DESC LIMIT n)
+export WINDOW_SIZE=${WINDOW_SIZE:-24h}         # rolling window: requests of the last WINDOW_SIZE ...
+export WINDOW_BUCKET=${WINDOW_BUCKET:-1h}      # ... moving one WINDOW_BUCKET at a time
+export PUSH_INTERVAL=${PUSH_INTERVAL:-60s}     # how often the window's top list is pushed
 export CPU_REQUEST=${CPU_REQUEST:-500m}
 export MEMORY=${MEMORY:-1536Mi}
 
@@ -46,7 +48,7 @@ case "${1:-}" in
   status)
     kubectl -n "$NAMESPACE" get pods -l app=ip-agg-streams -o wide
     for p in $(kubectl -n "$NAMESPACE" get pods -l app=ip-agg-streams -o name); do
-      echo "$p: $(kubectl -n "$NAMESPACE" logs "$p" --tail=200 2>/dev/null | grep ' day ' | tail -1)"
+      echo "$p: $(kubectl -n "$NAMESPACE" logs "$p" --tail=200 2>/dev/null | grep ' window ' | tail -1)"
     done
     kafka kafka-consumer-groups.sh --describe --group "$APPLICATION_ID" || true
     ;;
@@ -64,8 +66,8 @@ case "${1:-}" in
       && { echo "delete the app first (./deploy/run.sh delete)" >&2; exit 1; }
     kafka kafka-consumer-groups.sh --delete --group "$APPLICATION_ID" || true
     kafka kafka-topics.sh --delete --topic "$APPLICATION_ID-by-ip-repartition" || true
-    kafka kafka-topics.sh --delete --topic "$APPLICATION_ID-ip-day-counts-changelog" || true
-    kafka kafka-topics.sh --delete --topic "$APPLICATION_ID-ip-route-counts-changelog" 2>/dev/null || true  # pre-daily version
+    kafka kafka-topics.sh --delete --topic "$APPLICATION_ID-ip-bucket-counts-changelog" || true
+    kafka kafka-topics.sh --delete --topic "$APPLICATION_ID-ip-day-counts-changelog" 2>/dev/null || true  # daily version
     ;;
   *)
     sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'

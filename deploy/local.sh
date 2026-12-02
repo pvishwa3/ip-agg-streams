@@ -4,14 +4,14 @@
 #
 #   ./deploy/local.sh setup   # once, if Java 21+ or Maven is missing: install them under ~/.local (no sudo)
 #   ./deploy/local.sh run     # port-forwards, build, start the app in the foreground (Ctrl-C stops all of it)
-#   ./deploy/local.sh check   # from a second terminal: input counters, consumer lag, today's top IPs so far
+#   ./deploy/local.sh check   # from a second terminal: input counters, consumer lag, the rolling window's top IPs
 #   ./deploy/local.sh reset   # after stopping: delete this machine's consumer group, internal topics and local state
 #
 # One-time setup: the broker advertises its in-cluster name, so that name has to point at the port-forward:
 #   echo "127.0.0.1 glueops-core-tempo-kafka.glueops-core-monitoring.svc.cluster.local" | sudo tee -a /etc/hosts
 #
 # Tempo is not affected: the app reads with its own consumer group (ip-agg-local-<user>). It does create two small
-# internal topics on Tempo's broker (<group>-by-ip-repartition, <group>-ip-day-counts-changelog); `reset` removes them.
+# internal topics on Tempo's broker (<group>-by-ip-repartition, <group>-ip-bucket-counts-changelog); `reset` removes them.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -119,7 +119,7 @@ case "${1:-}" in
     step "building with Java $java_major, $(mvn -v | sed -n 1p) (the first build downloads the dependencies, 1-2 min)"
     mvn -q -DskipTests package
     step "group $KAFKA_APPLICATION_ID reads $INPUT_TOPIC ($INPUT_FORMAT), pushes instance=$POD_NAME to: $REMOTE_WRITE_URLS"
-    step "app on localhost:$APP_PORT; today's top $TOP_IPS IPs pushed every ${PUSH_INTERVAL:-60s}; ./deploy/local.sh check in another terminal"
+    step "app on localhost:$APP_PORT; top $TOP_IPS IPs of the last ${WINDOW_SIZE:-24h} pushed every ${PUSH_INTERVAL:-60s}; ./deploy/local.sh check in another terminal"
     java -jar target/ip-agg-streams-*.jar
     ;;
   setup)
@@ -154,7 +154,7 @@ case "${1:-}" in
     curl -sf "localhost:$APP_PORT/actuator/health/liveness" || { echo "app is not running on :$APP_PORT" >&2; exit 1; }
     echo
     curl -s "localhost:$APP_PORT/actuator/prometheus" \
-      | grep -E '^ipagg_(input_spans_total|input_messages_failed_total|pushes_total|remote_write_series_total|day_last_push_seconds|day_final_delay_seconds)' || true
+      | grep -E '^ipagg_(input_spans_total|input_messages_failed_total|pushes_total|remote_write_series_total|window_last_push_seconds|records_outside_window_total)' || true
     broker kafka-consumer-groups.sh --describe --group "$KAFKA_APPLICATION_ID" 2>/dev/null | grep -E "GROUP|$INPUT_TOPIC" || true
     curl -s "localhost:$APP_PORT/views/latest" | python3 -c '
 import json, sys, datetime
@@ -162,8 +162,8 @@ body = sys.stdin.read()
 if not body.strip():
     sys.exit("nothing pushed yet (the first push is ~5 s after the stores are ready)")
 v = json.loads(body)
-day = datetime.datetime.fromtimestamp(v["dayStartMs"] / 1000, datetime.timezone.utc).strftime("%Y-%m-%d")
-print("day %s (UTC) so far: %d requests, %d unique IPs; top IPs:" % (day, v["totalRequests"], v["uniqueIps"]))
+ts = lambda ms: datetime.datetime.fromtimestamp(ms / 1000, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M")
+print("%s to %s (UTC): %d requests, %d unique IPs; top IPs:" % (ts(v["fromMs"]), ts(v["toMs"]), v["totalRequests"], v["uniqueIps"]))
 for r in v["topIps"]:
     print("  %10d  %s" % (r["count"], r["ip"]))
 '
@@ -174,8 +174,8 @@ for r in v["topIps"]:
     fi
     broker kafka-consumer-groups.sh --delete --group "$KAFKA_APPLICATION_ID" || true
     broker kafka-topics.sh --delete --topic "$KAFKA_APPLICATION_ID-by-ip-repartition" || true
-    broker kafka-topics.sh --delete --topic "$KAFKA_APPLICATION_ID-ip-day-counts-changelog" || true
-    broker kafka-topics.sh --delete --topic "$KAFKA_APPLICATION_ID-ip-route-counts-changelog" 2>/dev/null || true  # pre-daily version
+    broker kafka-topics.sh --delete --topic "$KAFKA_APPLICATION_ID-ip-bucket-counts-changelog" || true
+    broker kafka-topics.sh --delete --topic "$KAFKA_APPLICATION_ID-ip-day-counts-changelog" 2>/dev/null || true  # daily version
     rm -rf "$KAFKA_STATE_DIR"
     ;;
   *)

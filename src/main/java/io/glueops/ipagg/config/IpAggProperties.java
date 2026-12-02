@@ -13,7 +13,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param serverSpansOnly count only SERVER spans, so a request traced by both client and server is counted once
  * @param ipAttributes    span attributes holding the client IP, in priority order
  * @param instance        value of the instance label on pushed series (the pod name)
- * @param topIps          IPs pushed per day: the day's busiest, like ORDER BY count DESC LIMIT topIps
+ * @param topIps          IPs pushed: the window's busiest, like ORDER BY count DESC LIMIT topIps
  */
 @ConfigurationProperties("ipagg")
 public record IpAggProperties(
@@ -23,27 +23,51 @@ public record IpAggProperties(
         @DefaultValue({"client.address", "http.client_ip", "net.peer.ip"}) List<String> ipAttributes,
         @DefaultValue("local") String instance,
         @DefaultValue("10") int topIps,
-        @DefaultValue Day day,
+        @DefaultValue Window window,
         @DefaultValue RemoteWrite remoteWrite) {
 
-    /** Counts are per UTC calendar day: Kafka Streams aligns tumbling windows to the epoch, so 00:00Z to 24:00Z. */
-    public static final Duration DAY = Duration.ofDays(1);
-
     /**
-     * @param pushInterval   how often today's running top list is pushed
-     * @param grace          how long after midnight late records are still counted into the previous day
-     * @param maxWait        the previous day is finalized at the latest this long after midnight + grace, even when
-     *                       some partition's stream time has not passed it (idle or lagging partition)
-     * @param extraRetention how long a finished day stays readable in the store, to finalize it after a restart
+     * A rolling window that moves one bucket at a time. Requests are counted per IP and bucket (buckets are aligned to
+     * the epoch, so hourly buckets start on the full UTC hour); the window is the current bucket plus the {@code size}
+     * before it. With the defaults, at 09:20 it counts from 09:00 the day before: between 24h and 25h of requests.
+     *
+     * @param size         length of the window, a whole number of buckets
+     * @param bucket       step of the window; smaller is more precise but keeps more state (one key per IP per bucket
+     *                     the IP was seen in)
+     * @param pushInterval how often the window's top list is pushed
      */
-    public record Day(
-            @DefaultValue("60s") Duration pushInterval,
-            @DefaultValue("1m") Duration grace,
-            @DefaultValue("5m") Duration maxWait,
-            @DefaultValue("1h") Duration extraRetention) {
+    public record Window(
+            @DefaultValue("24h") Duration size,
+            @DefaultValue("1h") Duration bucket,
+            @DefaultValue("60s") Duration pushInterval) {
 
+        public Window {
+            if (bucket.toMillis() <= 0 || size.toMillis() <= 0 || size.toMillis() % bucket.toMillis() != 0) {
+                throw new IllegalArgumentException(
+                        "ipagg.window.size (" + size + ") must be a positive multiple of ipagg.window.bucket (" + bucket + ")");
+            }
+        }
+
+        /** Start of the bucket holding {@code timestampMs}. */
+        public long bucketOf(long timestampMs) {
+            long b = bucket.toMillis();
+            return Math.floorDiv(timestampMs, b) * b;
+        }
+
+        /** Start of the window at wall-clock time {@code nowMs}: its oldest bucket. */
+        public long startAt(long nowMs) {
+            return bucketOf(nowMs) - size.toMillis();
+        }
+
+        /** How long a bucket's counts are kept: the window plus slack, so a bucket is never dropped before it leaves. */
         public Duration retention() {
-            return DAY.plus(grace).plus(maxWait).plus(extraRetention);
+            return size.plus(bucket.multipliedBy(2));
+        }
+
+        /** Value of the window label, e.g. 24h. */
+        public String label() {
+            long s = size.toSeconds();
+            return s % 3600 == 0 ? s / 3600 + "h" : s % 60 == 0 ? s / 60 + "m" : s + "s";
         }
     }
 

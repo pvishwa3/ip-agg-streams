@@ -1,37 +1,37 @@
 package io.glueops.ipagg.streams;
 
+import java.time.Clock;
+
 import org.apache.kafka.common.serialization.Serdes;
-import org.apache.kafka.common.utils.Bytes;
 import org.apache.kafka.streams.StreamsBuilder;
 import org.apache.kafka.streams.kstream.Consumed;
-import org.apache.kafka.streams.kstream.Grouped;
 import org.apache.kafka.streams.kstream.KStream;
-import org.apache.kafka.streams.kstream.Materialized;
 import org.apache.kafka.streams.kstream.Named;
 import org.apache.kafka.streams.kstream.Repartitioned;
-import org.apache.kafka.streams.kstream.TimeWindows;
-import org.apache.kafka.streams.state.WindowStore;
+import org.apache.kafka.streams.state.Stores;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 import io.glueops.ipagg.config.IpAggProperties;
 import io.glueops.ipagg.parse.OtlpSpanParser;
+import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 
 /**
  * <pre>
  * input spans -> parse: (ip, count) per message
  *   -> repartition "by-ip" (key = IP, so each IP is counted on exactly one partition and pod)
- *   -> track stream time per partition
- *   -> 1-day tumbling windows (UTC), sum per IP -> window store "ip-day-counts"
+ *   -> rolling window counter: per-bucket counts "ip-bucket-counts" + running totals "ip-window-counts"
  * </pre>
- * Per day and pod, the store holds the exact request count of every IP of that pod: the table behind
- * {@code SELECT ip, count(*) ... GROUP BY ip ORDER BY count DESC}. {@link io.glueops.ipagg.emit.DayEmitter} reads it.
+ * Per pod, the totals store holds the exact request count over the window of every IP of that pod: the table behind
+ * {@code SELECT ip, count(*) ... WHERE ts > now() - 24h GROUP BY ip ORDER BY count DESC}.
+ * {@link io.glueops.ipagg.emit.WindowEmitter} reads it.
  */
 @Configuration
 public class IpAggTopology {
 
-    public static final String STORE = "ip-day-counts";
+    public static final String BUCKETS = "ip-bucket-counts";
+    public static final String TOTALS = "ip-window-counts";
     public static final String REPARTITION = "by-ip";
 
     @Bean
@@ -41,19 +41,25 @@ public class IpAggTopology {
     }
 
     @Bean
-    StreamTimeTracker streamTimeTracker() {
-        return new StreamTimeTracker();
-    }
-
-    @Bean
     KStream<byte[], byte[]> ipAggStream(StreamsBuilder builder, IpAggProperties props, OtlpSpanParser parser,
-                                        StreamTimeTracker tracker) {
-        return define(builder, props, parser, tracker);
+                                        Clock clock, MeterRegistry registry) {
+        return define(builder, props, parser, clock, registry);
     }
 
     public static KStream<byte[], byte[]> define(StreamsBuilder builder, IpAggProperties props, OtlpSpanParser parser,
-                                                 StreamTimeTracker tracker) {
-        IpAggProperties.Day day = props.day();
+                                                 Clock clock, MeterRegistry registry) {
+        IpAggProperties.Window window = props.window();
+        Counter outsideWindow = Counter.builder("ipagg.records.outside_window")
+                .description("Requests not counted because their timestamp is older than the window").register(registry);
+        builder.addStateStore(Stores.windowStoreBuilder(
+                        Stores.persistentWindowStore(BUCKETS, window.retention(), window.bucket(), false),
+                        Serdes.String(), Serdes.Long())
+                .withCachingEnabled());
+        builder.addStateStore(Stores.keyValueStoreBuilder(Stores.persistentKeyValueStore(TOTALS),
+                        Serdes.String(), Serdes.Long())
+                .withCachingEnabled()
+                .withLoggingDisabled());
+
         KStream<byte[], byte[]> input = builder.stream(props.inputTopic(),
                 Consumed.with(Serdes.ByteArray(), Serdes.ByteArray()).withName("spans"));
         input
@@ -62,14 +68,8 @@ public class IpAggTopology {
                 .repartition(Repartitioned.<String, Long>as(REPARTITION)
                         .withKeySerde(Serdes.String())
                         .withValueSerde(Serdes.Long()))
-                .processValues(tracker::newProcessor, Named.as("track-stream-time"))
-                .groupByKey(Grouped.with(Serdes.String(), Serdes.Long()))
-                .windowedBy(TimeWindows.ofSizeAndGrace(IpAggProperties.DAY, day.grace()))
-                .reduce(Long::sum, Named.as("sum-requests"),
-                        Materialized.<String, Long, WindowStore<Bytes, byte[]>>as(STORE)
-                                .withKeySerde(Serdes.String())
-                                .withValueSerde(Serdes.Long())
-                                .withRetention(day.retention()));
+                .process(() -> new RollingCounter(window, clock, outsideWindow), Named.as("count-rolling-window"),
+                        BUCKETS, TOTALS);
         return input;
     }
 }

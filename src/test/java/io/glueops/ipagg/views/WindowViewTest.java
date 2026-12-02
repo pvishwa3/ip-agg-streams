@@ -6,44 +6,45 @@ import java.time.Instant;
 
 import org.junit.jupiter.api.Test;
 
-import io.glueops.ipagg.views.DayView.IpCount;
+import io.glueops.ipagg.views.WindowView.IpCount;
 
-class DayViewTest {
+class WindowViewTest {
 
-    private static final long DAY = Instant.parse("2026-11-27T00:00:00Z").toEpochMilli();
+    private static final long FROM = Instant.parse("2026-11-27T09:00:00Z").toEpochMilli();
+    private static final long TO = FROM + 86_400_000L + 1_200_000L;
 
     @Test
     void isOrderByCountDescLimitN() {
-        DayView.Builder b = new DayView.Builder(3);
+        WindowView.Builder b = new WindowView.Builder(3);
         b.add("11.0.0.1", 5);
         b.add("11.0.0.2", 50);
         b.add("11.0.0.3", 7);
         b.add("11.0.0.4", 1);
         b.add("11.0.0.5", 30);
 
-        DayView v = b.build(DAY, false);
+        WindowView v = b.build(FROM, TO);
 
         assertThat(v.topIps()).containsExactly(
                 new IpCount("11.0.0.2", 50), new IpCount("11.0.0.5", 30), new IpCount("11.0.0.3", 7));
         assertThat(v.uniqueIps()).isEqualTo(5);
         assertThat(v.totalRequests()).isEqualTo(93);
-        assertThat(v.day()).isEqualTo("2026-11-27");
-        assertThat(v.complete()).isFalse();
+        assertThat(v.fromMs()).isEqualTo(FROM);
+        assertThat(v.toMs()).isEqualTo(TO);
     }
 
     @Test
     void tiesAreOrderedByIpSoTheListIsStable() {
-        DayView.Builder b = new DayView.Builder(2);
+        WindowView.Builder b = new WindowView.Builder(2);
         b.add("11.0.0.9", 4);
         b.add("11.0.0.1", 4);
         b.add("11.0.0.5", 4);
 
-        assertThat(b.build(DAY, true).topIps()).containsExactly(new IpCount("11.0.0.1", 4), new IpCount("11.0.0.5", 4));
+        assertThat(b.build(FROM, TO).topIps()).containsExactly(new IpCount("11.0.0.1", 4), new IpCount("11.0.0.5", 4));
     }
 
     @Test
-    void anEmptyDayHasNoTopIps() {
-        DayView v = new DayView.Builder(10).build(DAY, false);
+    void anEmptyWindowHasNoTopIps() {
+        WindowView v = new WindowView.Builder(10).build(FROM, TO);
         assertThat(v.topIps()).isEmpty();
         assertThat(v.uniqueIps()).isZero();
     }

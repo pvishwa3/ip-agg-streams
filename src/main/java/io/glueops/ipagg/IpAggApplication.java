@@ -10,8 +10,8 @@ import org.springframework.kafka.annotation.EnableKafkaStreams;
 import org.springframework.scheduling.annotation.EnableScheduling;
 
 /**
- * Counts requests per (client IP, HTTP method, route) from OTLP spans on a Kafka topic, in 1-minute windows, and pushes
- * bounded top-N views of each closed window to Prometheus remote write. Prometheus never sees one series per IP.
+ * Counts requests per client IP from OTLP spans on a Kafka topic over a rolling window (default 24h), and pushes the
+ * window's top IPs to Prometheus remote write every minute. Prometheus never sees one series per IP.
  */
 @SpringBootApplication
 @EnableKafkaStreams

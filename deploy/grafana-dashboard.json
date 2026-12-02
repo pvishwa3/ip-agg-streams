@@ -1,23 +1,23 @@
 {
-  "title": "Top IPs per day (ip-agg-streams)",
+  "title": "Top IPs, rolling window (ip-agg-streams)",
   "uid": "ip-agg-streams",
   "tags": [
     "ip-agg",
     "kafka-streams"
   ],
   "schemaVersion": 39,
-  "version": 2,
+  "version": 3,
   "editable": true,
   "refresh": "1m",
   "time": {
-    "from": "now-2d",
+    "from": "now-24h",
     "to": "now"
   },
   "panels": [
     {
       "id": 1,
       "type": "row",
-      "title": "Top IPs of the day (UTC)",
+      "title": "Top IPs of the last $window",
       "collapsed": false,
       "gridPos": {
         "x": 0,
@@ -30,7 +30,7 @@
     {
       "id": 2,
       "type": "table",
-      "title": "Top $topn IPs on $day",
+      "title": "Top $topn IPs, last $window",
       "gridPos": {
         "x": 0,
         "y": 1,
@@ -43,7 +43,7 @@
       },
       "targets": [
         {
-          "expr": "topk($topn, max by (ip) (last_over_time(ip_agg_day_top_ip_requests{day=\"$day\"}[$__range])))",
+          "expr": "topk($topn, max by (ip) (ip_agg_top_ip_requests{window=\"$window\"}))",
           "instant": true,
           "format": "table",
           "legendFormat": "{{ip}}",
@@ -54,7 +54,7 @@
           "refId": "A"
         }
       ],
-      "description": "SELECT ip, count(*) ... WHERE day = $day GROUP BY ip ORDER BY count DESC LIMIT $topn. Today: counts so far, refreshed every minute. Past days: final counts. Each pod pushes its own top list; an IP lives on one pod, so topk over the pods is exact.",
+      "description": "SELECT ip, count(*) ... WHERE ts > now() - $window GROUP BY ip ORDER BY count DESC LIMIT $topn, as of the last push (every minute). The window moves one bucket (1h) at a time, so it covers $window to $window + 1h. Each pod pushes its own top list; an IP lives on one pod, so topk over the pods is exact.",
       "transformations": [
         {
           "id": "organize",
@@ -112,7 +112,7 @@
     {
       "id": 3,
       "type": "stat",
-      "title": "Unique IPs on $day",
+      "title": "Unique IPs, last $window",
       "gridPos": {
         "x": 10,
         "y": 1,
@@ -125,7 +125,7 @@
       },
       "targets": [
         {
-          "expr": "sum(last_over_time(ip_agg_day_unique_ips{day=\"$day\"}[$__range]))",
+          "expr": "sum(ip_agg_unique_ips{window=\"$window\"})",
           "instant": true,
           "datasource": {
             "type": "prometheus",
@@ -134,12 +134,12 @@
           "refId": "A"
         }
       ],
-      "description": "Exact distinct IPs of the day, summed over the pods (each pod counts its own IPs)."
+      "description": "Exact distinct IPs in the window, summed over the pods (each pod counts its own IPs)."
     },
     {
       "id": 4,
       "type": "stat",
-      "title": "Requests on $day",
+      "title": "Requests, last $window",
       "gridPos": {
         "x": 17,
         "y": 1,
@@ -152,7 +152,7 @@
       },
       "targets": [
         {
-          "expr": "sum(last_over_time(ip_agg_day_requests{day=\"$day\"}[$__range]))",
+          "expr": "sum(ip_agg_requests{window=\"$window\"})",
           "instant": true,
           "datasource": {
             "type": "prometheus",
@@ -178,7 +178,7 @@
       },
       "targets": [
         {
-          "expr": "sum(topk($topn, max by (ip) (last_over_time(ip_agg_day_top_ip_requests{day=\"$day\"}[$__range])))) / sum(last_over_time(ip_agg_day_requests{day=\"$day\"}[$__range]))",
+          "expr": "sum(topk($topn, max by (ip) (ip_agg_top_ip_requests{window=\"$window\"}))) / sum(ip_agg_requests{window=\"$window\"})",
           "instant": true,
           "datasource": {
             "type": "prometheus",
@@ -198,7 +198,7 @@
     {
       "id": 6,
       "type": "row",
-      "title": "Through the day",
+      "title": "Over time",
       "collapsed": false,
       "gridPos": {
         "x": 0,
@@ -211,7 +211,7 @@
     {
       "id": 7,
       "type": "timeseries",
-      "title": "Running count of today's top $topn IPs",
+      "title": "Requests in the last $window of the top $topn IPs",
       "gridPos": {
         "x": 0,
         "y": 14,
@@ -224,7 +224,7 @@
       },
       "targets": [
         {
-          "expr": "topk($topn, max by (ip) (ip_agg_day_top_ip_requests{day=\"$day\"}))",
+          "expr": "topk($topn, max by (ip) (ip_agg_top_ip_requests{window=\"$window\"}))",
           "legendFormat": "{{ip}}",
           "datasource": {
             "type": "prometheus",
@@ -233,7 +233,7 @@
           "refId": "A"
         }
       ],
-      "description": "Each line is an IP's count so far that day; it resets at midnight UTC."
+      "description": "Each point is the IP's requests over the $window before it. A line ends when the IP drops out of the top list. Unlike a daily count it does not reset at midnight: it falls as old hours leave the window."
     },
     {
       "id": 8,
@@ -344,7 +344,7 @@
     {
       "id": 12,
       "type": "timeseries",
-      "title": "Pushes by kind and result",
+      "title": "Pushes by result",
       "gridPos": {
         "x": 18,
         "y": 24,
@@ -357,13 +357,22 @@
       },
       "targets": [
         {
-          "expr": "sum by (kind, result) (increase(ipagg_pushes_total{service=\"ip-agg-streams\"}[5m]))",
-          "legendFormat": "{{kind}} {{result}}",
+          "expr": "sum by (result) (increase(ipagg_pushes_total{service=\"ip-agg-streams\"}[5m]))",
+          "legendFormat": "{{result}}",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
           },
           "refId": "A"
+        },
+        {
+          "expr": "sum(increase(ipagg_records_outside_window_total{service=\"ip-agg-streams\"}[5m]))",
+          "legendFormat": "requests older than the window (dropped)",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "B"
         }
       ]
     }
@@ -378,21 +387,21 @@
         "current": {}
       },
       {
-        "name": "day",
+        "name": "window",
         "type": "query",
-        "label": "Day (UTC)",
+        "label": "Window",
         "datasource": {
           "type": "prometheus",
           "uid": "${datasource}"
         },
         "refresh": 2,
-        "sort": 2,
+        "sort": 1,
         "query": {
-          "query": "label_values(ip_agg_day_requests, day)",
-          "refId": "d"
+          "query": "label_values(ip_agg_requests, window)",
+          "refId": "w"
         },
-        "definition": "label_values(ip_agg_day_requests, day)",
-        "description": "Newest first. Widen the time range to see older days."
+        "definition": "label_values(ip_agg_requests, window)",
+        "description": "WINDOW_SIZE of the app (24h by default)."
       },
       {
         "name": "topn",
@@ -420,7 +429,7 @@
             "selected": false
           }
         ],
-        "description": "Up to TOP_IPS, the number of IPs each pod pushes per day."
+        "description": "Up to TOP_IPS, the number of IPs each pod pushes."
       }
     ]
   }

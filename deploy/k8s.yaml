@@ -72,6 +72,8 @@ spec:
             - {name: INPUT_FORMAT, value: "${INPUT_FORMAT}"}
             - {name: REMOTE_WRITE_URLS, value: "${REMOTE_WRITE_URLS}"}
             - {name: TOP_IPS, value: "${TOP_IPS}"}
+            - {name: WINDOW_SIZE, value: "${WINDOW_SIZE}"}
+            - {name: WINDOW_BUCKET, value: "${WINDOW_BUCKET}"}
             - {name: PUSH_INTERVAL, value: "${PUSH_INTERVAL}"}
             - {name: ROCKSDB_CACHE_MB, value: "128"}
             - {name: ROCKSDB_WRITE_BUFFER_MB, value: "64"}
