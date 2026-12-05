@@ -172,10 +172,13 @@ for r in v["topIps"]:
     if curl -s -o /dev/null "localhost:$APP_PORT/actuator/health"; then
       echo "stop ./deploy/local.sh run first" >&2; exit 1
     fi
-    broker kafka-consumer-groups.sh --delete --group "$KAFKA_APPLICATION_ID" || true
-    broker kafka-topics.sh --delete --topic "$KAFKA_APPLICATION_ID-by-ip-repartition" || true
-    broker kafka-topics.sh --delete --topic "$KAFKA_APPLICATION_ID-ip-bucket-counts-changelog" || true
-    broker kafka-topics.sh --delete --topic "$KAFKA_APPLICATION_ID-ip-day-counts-changelog" 2>/dev/null || true  # daily version
+    # only what exists: the group, and the internal topics of this and the daily version (ip-day-counts)
+    if broker kafka-consumer-groups.sh --list | grep -qx "$KAFKA_APPLICATION_ID"; then
+      broker kafka-consumer-groups.sh --delete --group "$KAFKA_APPLICATION_ID" || true
+    fi
+    for t in by-ip-repartition ip-bucket-counts-changelog ip-day-counts-changelog; do
+      broker kafka-topics.sh --delete --if-exists --topic "$KAFKA_APPLICATION_ID-$t" || true
+    done
     rm -rf "$KAFKA_STATE_DIR"
     ;;
   *)

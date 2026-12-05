@@ -64,10 +64,13 @@ case "${1:-}" in
   reset)
     kubectl -n "$NAMESPACE" get pods -l app=ip-agg-streams -o name | grep -q . \
       && { echo "delete the app first (./deploy/run.sh delete)" >&2; exit 1; }
-    kafka kafka-consumer-groups.sh --delete --group "$APPLICATION_ID" || true
-    kafka kafka-topics.sh --delete --topic "$APPLICATION_ID-by-ip-repartition" || true
-    kafka kafka-topics.sh --delete --topic "$APPLICATION_ID-ip-bucket-counts-changelog" || true
-    kafka kafka-topics.sh --delete --topic "$APPLICATION_ID-ip-day-counts-changelog" 2>/dev/null || true  # daily version
+    # only what exists: the group, and the internal topics of this and the daily version (ip-day-counts)
+    if kafka kafka-consumer-groups.sh --list | grep -qx "$APPLICATION_ID"; then
+      kafka kafka-consumer-groups.sh --delete --group "$APPLICATION_ID" || true
+    fi
+    for t in by-ip-repartition ip-bucket-counts-changelog ip-day-counts-changelog; do
+      kafka kafka-topics.sh --delete --if-exists --topic "$APPLICATION_ID-$t" || true
+    done
     ;;
   *)
     sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
